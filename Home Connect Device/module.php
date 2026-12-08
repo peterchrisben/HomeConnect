@@ -80,6 +80,8 @@ class HomeConnectDevice extends IPSModule
         'Dishcare.Dishwasher.Event.RinseAidNearlyEmpty'                   => 'Please fill RinseAid tank',
         'Dishcare.Dishwasher.Event.SaltNearlyEmpty'                       => 'Please fill salt',
         'LaundryCare.Dryer.Event.DryingProcessFinished'                   => 'Drying Process Finished',
+        'LaundryCare.Washer.Event.IDos1FillLevelPoor'                     => 'Please refill i-Dos 1',
+        'LaundryCare.Washer.Event.IDos2FillLevelPoor'                     => 'Please refill i-Dos 2',
         'Refrigeration.FridgeFreezer.Event.DoorAlarmFreezer'              => 'Please close door',
         'Refrigeration.FridgeFreezer.Event.DoorAlarmRefrigerator'         => 'Please close door',
         'Refrigeration.FridgeFreezer.Event.TemperatureAlarmFreezer'       => 'The freezer temperature is too high',
@@ -112,9 +114,25 @@ class HomeConnectDevice extends IPSModule
     // Home Connect limit and, in turn, the daily quota.
     private const REFRESH_MIN_INTERVAL = 30;
 
+    // Actions the module triggers itself via one-shot timers. Their output would end up
+    // in the log as "Warning: ... in /var/lib/symcon/scripts/- on line 1", so request
+    // errors are only written to the debug there (see $reportErrors).
+    private const INTERNAL_ACTIONS = [
+        'RefreshSelectedProgram',
+        'RefreshDeviceState',
+        'RetryRefreshDeviceState',
+        'RefreshActiveProgramOptions'
+    ];
+
     // Counts calls to RequestDataFromParent within a single PHP call so a value
     // refresh can report how many server requests it cost (rate-limit diagnostics).
     private $requestCounter = 0;
+
+    // Whether error descriptions of the Home Connect API are echoed to the caller. Only
+    // for calls a user started (WebFront, scripts, buttons): background refreshes run in
+    // timers and message handlers, where an echo becomes a log warning. A running washer,
+    // for example, answers programs/available with "Program currently not available".
+    private $reportErrors = false;
 
     public function Create()
     {
@@ -137,6 +155,8 @@ class HomeConnectDevice extends IPSModule
         $this->RegisterAttributeString('OptionKeys', '[]');
         $this->RegisterAttributeString('InitializationSignature', '');
         $this->RegisterAttributeBoolean('Initialized', false);
+        // Unknown event keys already written to the log (once per key, not on every repeat).
+        $this->RegisterAttributeString('LoggedUnknownEvents', '[]');
 
         // Retries an initialization the refresh throttle had to skip.
         $this->RegisterTimer('RetryRefresh', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], "RetryRefreshDeviceState", "");');
@@ -343,7 +363,7 @@ class HomeConnectDevice extends IPSModule
                         if (isset(self::EVENT_DESCRIPTIONS[$item['key']])) {
                             $detailedEvent = $this->Translate(self::EVENT_DESCRIPTIONS[$item['key']]);
                         } else {
-                            $this->LogMessage('Event:' . $data['Data'], KL_NOTIFY);
+                            $this->logUnknownEventOnce($item['key'], $data['Data']);
                             $detailedEvent = '';
                         }
                         $eventDescription = sprintf('%s: %s - %s', $level, $event, $detailedEvent);
@@ -365,6 +385,52 @@ class HomeConnectDevice extends IPSModule
     }
 
     public function RequestAction($Ident, $Value)
+    {
+        $previousReportErrors = $this->reportErrors;
+        $this->reportErrors = !in_array($Ident, self::INTERNAL_ACTIONS, true);
+        try {
+            $this->handleAction($Ident, $Value);
+        } finally {
+            $this->reportErrors = $previousReportErrors;
+        }
+    }
+
+    public function InitializeDevice()
+    {
+        // Button in the configuration form: show errors to the user.
+        $this->runReportingErrors(function ()
+        {
+            $this->initializeDeviceState();
+        });
+    }
+
+    public function RequestDataFromParent(string $endpoint, string $payload = '')
+    {
+        // Public entry point for scripts: errors are reported to the caller as before.
+        return $this->runReportingErrors(function () use ($endpoint, $payload)
+        {
+            return $this->requestFromParent($endpoint, $payload);
+        });
+    }
+
+    // Time source for the module timers of the test stubs (as in WebOAuthModule).
+    protected function getTime(): int
+    {
+        return time();
+    }
+
+    private function runReportingErrors(callable $call)
+    {
+        $previousReportErrors = $this->reportErrors;
+        $this->reportErrors = true;
+        try {
+            return $call();
+        } finally {
+            $this->reportErrors = $previousReportErrors;
+        }
+    }
+
+    private function handleAction($Ident, $Value)
     {
         $applyValue = false;
         switch ($Ident) {
@@ -414,7 +480,7 @@ class HomeConnectDevice extends IPSModule
                             'options' => []
                         ]
                     ];
-                    $response = $this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/selected', json_encode($payload));
+                    $response = $this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/selected', json_encode($payload));
                     if (!$this->responseHasError($response)) {
                         $this->updateOptionValues($this->getSelectedProgram());
                     }
@@ -439,7 +505,7 @@ class HomeConnectDevice extends IPSModule
                                 'options' => $this->sendOptionsOnProgramStart() ? $this->createOptionPayload() : []
                             ]
                         ];
-                        $this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/active', json_encode($payload));
+                        $this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/active', json_encode($payload));
                         break;
 
                     case 'Stop':
@@ -447,7 +513,7 @@ class HomeConnectDevice extends IPSModule
                             echo $this->Translate('RemoteControl not active / RemoteStart not active / LocalControl active');
                             return;
                         }
-                        $this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/active', 'DELETE');
+                        $this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/active', 'DELETE');
                         break;
 
                     case 'Pause':
@@ -485,7 +551,7 @@ class HomeConnectDevice extends IPSModule
                             if (@IPS_GetObjectIDByIdent('OperationState', $this->InstanceID) && ($this->GetValue('OperationState') == 'BSH.Common.EnumType.OperationState.DelayedStart')) {
                                 $payload = ['data' => $this->createOptionRequestData($Ident, $optionKey, $Value)];
                                 $endpoint = 'homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/active/options/' . $optionKey;
-                                $response = $this->RequestDataFromParent($endpoint, json_encode($payload));
+                                $response = $this->requestFromParent($endpoint, json_encode($payload));
                                 $applyValue = !$this->responseHasError($response);
                             } else {
                                 $this->SendDebug(__FUNCTION__, self::START_IN_RELATIVE . ' is sent with programs/active on start command', 0);
@@ -493,7 +559,7 @@ class HomeConnectDevice extends IPSModule
                             }
                         } else {
                             $payload = ['data' => $this->createOptionRequestData($Ident, $optionKey, $Value)];
-                            $response = $this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/selected/options/' . $optionKey, json_encode($payload));
+                            $response = $this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/selected/options/' . $optionKey, json_encode($payload));
                             $applyValue = !$this->responseHasError($response);
                         }
                     } else {
@@ -515,7 +581,7 @@ class HomeConnectDevice extends IPSModule
                             'value' => $Value
                         ]
                     ];
-                    $response = $this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/settings/' . $availableSettings[$Ident]['key'], json_encode($payload));
+                    $response = $this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/settings/' . $availableSettings[$Ident]['key'], json_encode($payload));
                     $applyValue = !$this->responseHasError($response);
                 }
                 break;
@@ -525,7 +591,7 @@ class HomeConnectDevice extends IPSModule
         }
     }
 
-    public function InitializeDevice()
+    private function initializeDeviceState()
     {
         $this->WriteAttributeBoolean('Initialized', false);
         if ($this->createStates()) {
@@ -544,7 +610,7 @@ class HomeConnectDevice extends IPSModule
         }
     }
 
-    public function RequestDataFromParent(string $endpoint, string $payload = '')
+    private function requestFromParent(string $endpoint, string $payload = '')
     {
         $this->requestCounter++;
         $this->SendDebug(__FUNCTION__, sprintf('endpoint: %s, payload: %s', $endpoint, $payload), 0);
@@ -587,7 +653,7 @@ class HomeConnectDevice extends IPSModule
                 default:
                     $this->SendDebug('ErrorPayload', $payload, 0);
                     $this->SendDebug('ErrorEndpoint', $endpoint, 0);
-                    if (isset($errorDetector['error']['description'])) {
+                    if ($this->reportErrors && isset($errorDetector['error']['description'])) {
                         echo $errorDetector['error']['description']; //Not translated  due to the dynamic content
                     }
                     break;
@@ -595,12 +661,6 @@ class HomeConnectDevice extends IPSModule
         }
         $this->SendDebug('responseData', $response, 0);
         return $response;
-    }
-
-    // Time source for the module timers of the test stubs (as in WebOAuthModule).
-    protected function getTime(): int
-    {
-        return time();
     }
 
     private function refreshDeviceState(bool $initializeDevice, string $trigger = ''): void
@@ -629,7 +689,7 @@ class HomeConnectDevice extends IPSModule
                 $this->SetTimerInterval('RetryRefresh', 0);
             }
             if ($initializeDevice) {
-                $this->InitializeDevice();
+                $this->initializeDeviceState();
             } else {
                 // Structure is already in place; pull fresh values so a restart or
                 // reconnect does not keep showing stale status (e.g. OperationState).
@@ -703,7 +763,7 @@ class HomeConnectDevice extends IPSModule
 
         // Current setting values (PowerState, temperatures, ...) - values only,
         // no per-setting constraint fetch and no profile rebuild.
-        $settings = json_decode($this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/settings'), true);
+        $settings = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/settings'), true);
         if (isset($settings['data']['settings'])) {
             foreach ($settings['data']['settings'] as $setting) {
                 $ident = $this->getLastSnippet($setting['key']);
@@ -769,7 +829,7 @@ class HomeConnectDevice extends IPSModule
             $this->SendDebug(__FUNCTION__, 'Skipped: the API provides no programs for this appliance type', 0);
             return;
         }
-        $rawPrograms = json_decode($this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs'), true);
+        $rawPrograms = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs'), true);
         if (isset($rawPrograms['error'])) {
             return;
         }
@@ -1009,14 +1069,14 @@ class HomeConnectDevice extends IPSModule
 
     private function getSelectedProgram()
     {
-        $selectedProgram = json_decode($this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/selected'), true);
+        $selectedProgram = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/selected'), true);
         return isset($selectedProgram['data']) ? $selectedProgram['data'] : false;
     }
 
     private function getProgram($key)
     {
         $endpoint = 'homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/available/' . $key;
-        $data = json_decode($this->RequestDataFromParent($endpoint), true);
+        $data = json_decode($this->requestFromParent($endpoint), true);
         return isset($data['data']) ? $data['data'] : false;
     }
 
@@ -1025,7 +1085,7 @@ class HomeConnectDevice extends IPSModule
         if (in_array($key, self::EXCLUDE)) {
             return false;
         }
-        $data = json_decode($this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/selected/options/' . $key), true);
+        $data = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/selected/options/' . $key), true);
         return isset($data['data']) ? $data['data'] : false;
     }
     /**
@@ -1295,7 +1355,7 @@ class HomeConnectDevice extends IPSModule
     private function createStates($states = '')
     {
         if (!$states) {
-            $data = json_decode($this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/status'), true);
+            $data = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/status'), true);
             if (isset($data['error'])) {
                 // Home Connect answers /status of an offline appliance with this error.
                 // Other errors (e.g. 429) say nothing about the connection.
@@ -1408,7 +1468,7 @@ class HomeConnectDevice extends IPSModule
 
     private function setupSettings()
     {
-        $allSettings = json_decode($this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/settings'), true);
+        $allSettings = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/settings'), true);
         $this->SendDebug(__FUNCTION__, sprintf('allSettings: %s', json_encode($allSettings)), 0);
         if (isset($allSettings['data']['settings'])) {
             $availableSettings = json_decode($this->ReadAttributeString('Settings'), true);
@@ -1428,7 +1488,7 @@ class HomeConnectDevice extends IPSModule
                     $profileName .= '.' . $this->ReadPropertyString('DeviceType');
                 }
                 $variableType = $this->getVariableType($value);
-                $settingDetails = json_decode($this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/settings/' . $setting['key']), true);
+                $settingDetails = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/settings/' . $setting['key']), true);
                 if (!isset($settingDetails['data'])) {
                     continue;
                 }
@@ -1707,20 +1767,49 @@ class HomeConnectDevice extends IPSModule
         if ($profileName == '' || !IPS_VariableProfileExists($profileName)) {
             return;
         }
-        foreach (IPS_GetVariableProfile($profileName)['Associations'] as $association) {
-            if ($association['Value'] === $key) {
-                return;
-            }
-        }
-        $displayName = $this->getReadableName($key);
+        $fallbackName = $this->getReadableName($key);
+        $displayName = $fallbackName;
         foreach ($this->getEventAssociations($this->ReadPropertyString('DeviceType')) as $association) {
             if ($association['Value'] === $key) {
                 $displayName = $this->Translate($association['Name']);
                 break;
             }
         }
-        $this->SendDebug(__FUNCTION__, sprintf('Added %s => %s to %s', $key, $displayName, $profileName), 0);
+        foreach (IPS_GetVariableProfile($profileName)['Associations'] as $association) {
+            if ($association['Value'] !== $key) {
+                continue;
+            }
+            // Keep names the user may have changed. Only a name the fallback built while
+            // the event was still unknown is replaced once a later build knows the event
+            // (e.g. "IDos 1 Fill Level Poor" -> "i-Dos 1 Fill Level Low").
+            if ($association['Name'] !== $fallbackName || $displayName === $fallbackName) {
+                return;
+            }
+            break;
+        }
+        $this->SendDebug(__FUNCTION__, sprintf('Set %s => %s in %s', $key, $displayName, $profileName), 0);
         IPS_SetVariableProfileAssociation($profileName, $key, $displayName, '', -1);
+    }
+
+    /**
+     * An event without a description used to write its raw data to the log on every
+     * repetition - the i-Dos fill level warning, for example, is repeated by the washer
+     * for every program. Log each unknown key once per instance (so it can be reported
+     * and added), every further occurrence only goes to the debug.
+     */
+    private function logUnknownEventOnce(string $key, string $rawData): void
+    {
+        $this->SendDebug('UnknownEvent', $rawData, 0);
+        $logged = json_decode($this->ReadAttributeString('LoggedUnknownEvents'), true);
+        if (!is_array($logged)) {
+            $logged = [];
+        }
+        if (in_array($key, $logged, true)) {
+            return;
+        }
+        $logged[] = $key;
+        $this->WriteAttributeString('LoggedUnknownEvents', json_encode($logged));
+        $this->LogMessage(sprintf($this->Translate('Unknown event %s (logged once). Data: %s'), $key, $rawData), KL_NOTIFY);
     }
 
     private function getEventAssociations(string $deviceType): array
@@ -1732,6 +1821,10 @@ class HomeConnectDevice extends IPSModule
         if (in_array($deviceType, ['Dishwasher'])) {
             $associations[] = ['Value' => 'Dishcare.Dishwasher.Event.RinseAidNearlyEmpty', 'Name' => 'Please fill RinseAid tank'];
             $associations[] = ['Value' => 'Dishcare.Dishwasher.Event.SaltNearlyEmpty', 'Name' => 'Please fill salt'];
+        }
+        if (in_array($deviceType, ['Washer', 'WasherDryer'])) {
+            $associations[] = ['Value' => 'LaundryCare.Washer.Event.IDos1FillLevelPoor', 'Name' => 'i-Dos 1 Fill Level Low'];
+            $associations[] = ['Value' => 'LaundryCare.Washer.Event.IDos2FillLevelPoor', 'Name' => 'i-Dos 2 Fill Level Low'];
         }
         if (in_array($deviceType, ['Oven', 'Dishwasher', 'Washer', 'Dryer', 'WasherDryer', 'Cooktop', 'Hood', 'CleaningRobot', 'CookProcessor'])) {
             $associations[] = ['Value' => 'BSH.Common.Event.ProgramFinished', 'Name' => 'Program Finished'];
@@ -1794,7 +1887,7 @@ class HomeConnectDevice extends IPSModule
                 'value'=> true
             ]
         ];
-        $this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/commands/' . $command, json_encode($payload));
+        $this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/commands/' . $command, json_encode($payload));
         return true;
     }
 
@@ -1856,7 +1949,7 @@ class HomeConnectDevice extends IPSModule
 
     private function getAvailableCommands()
     {
-        $commands = json_decode($this->RequestDataFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/commands'), true);
+        $commands = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/commands'), true);
         return isset($commands['data']['commands']) ? $commands['data']['commands'] : [];
     }
 }

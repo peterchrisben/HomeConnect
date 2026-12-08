@@ -1,0 +1,6 @@
+{
+    "error": {
+        "key": "SDK.Error.ProgramNotAvailable",
+        "description": "Program currently not available"
+    }
+}
