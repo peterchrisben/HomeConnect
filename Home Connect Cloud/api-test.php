@@ -17,9 +17,13 @@ if (defined('PHPUNIT_TESTSUITE')) {
         //Counts API GET requests so tests can assert that no retry loop burns the rate limit.
         public static $requestCount = 0;
 
+        //All GET endpoints, so tests can assert that a lookup is skipped.
+        public $getRequests = [];
+
         public function getRequest(string $endpoint)
         {
             self::$requestCount++;
+            $this->getRequests[] = $endpoint;
             preg_match('/homeappliances\/.+\/programs\/selected/', $endpoint, $matches);
             if ($matches) {
                 return file_get_contents(__DIR__ . '/../tests/' . $endpoint . '/' . $this->selectedProgram . '.json');

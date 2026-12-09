@@ -344,7 +344,7 @@ class HomeConnectDevice extends IPSModule
                                 }
                                 if (@IPS_GetObjectIDByIdent($ident, $this->InstanceID)) {
                                     if (strpos($ident, 'Option') === 0) {
-                                        $this->ensureOptionAssociation($ident, $item['value']);
+                                        $this->ensureOptionAssociation($ident, $item['value'], $item['displayvalue'] ?? '');
                                     } elseif ($ident == 'SelectedProgram' && is_string($item['value']) && $item['value'] != '') {
                                         // Programs chosen at the appliance are reported here
                                         // although programs does not list them.
@@ -1130,8 +1130,29 @@ class HomeConnectDevice extends IPSModule
         return isset($selectedProgram['data']) ? $selectedProgram['data'] : false;
     }
 
+    /**
+     * Favorites (BSH.Common.Program.Favorite.001 ...) are stored on the appliance and never
+     * listed under programs/available - the lookup always answers "Program not supported"
+     * (SDK.Error.UnsupportedProgram, washer 09.12.2026). Their options come from
+     * programs/selected or programs/active instead.
+     */
+    private function isFavoriteProgram($key)
+    {
+        return is_string($key) && preg_match('/^BSH\.Common\.Program\.Favorite\.\d+$/', $key) === 1;
+    }
+
+    private function getActiveProgramData()
+    {
+        $activeProgram = json_decode($this->requestFromParent('homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/active'), true);
+        return isset($activeProgram['data']) ? $activeProgram['data'] : false;
+    }
+
     private function getProgram($key)
     {
+        if ($this->isFavoriteProgram($key)) {
+            $this->SendDebug(__FUNCTION__, sprintf('%s is a favorite, programs/available does not list it', $key), 0);
+            return false;
+        }
         $endpoint = 'homeappliances/' . $this->ReadPropertyString('HaID') . '/programs/available/' . $key;
         $data = json_decode($this->requestFromParent($endpoint), true);
         return isset($data['data']) ? $data['data'] : false;
@@ -1176,7 +1197,7 @@ class HomeConnectDevice extends IPSModule
                 }
                 $debugValue = is_bool($value) ? ($value ? 'true' : 'false') : $value;
                 $this->SendDebug(__FUNCTION__, sprintf('Ident: %s, Value: %s', $ident, $debugValue), 0);
-                $this->ensureOptionAssociation($ident, $value);
+                $this->ensureOptionAssociation($ident, $value, $option['displayvalue'] ?? '');
                 $this->SetValue($ident, $value);
             }
         }
@@ -1298,7 +1319,14 @@ class HomeConnectDevice extends IPSModule
         // depending on its operation state. While running, a dishwasher lists neither
         // StartInRelative nor HygienePlus, and hiding them dropped the start time of
         // the next start (nuc, 02.11.2026).
-        $this->updateOptionVariables($key, false, false);
+        $program = $key;
+        if ($this->isFavoriteProgram($key)) {
+            $program = $this->getActiveProgramData();
+            if (!$program) {
+                return;
+            }
+        }
+        $this->updateOptionVariables($program, false, false);
         $pending = json_decode($this->GetBuffer('PendingOptionValues'), true);
         $this->SetBuffer('PendingOptionValues', '');
         if (!is_array($pending)) {
@@ -1316,9 +1344,12 @@ class HomeConnectDevice extends IPSModule
      * Makes sure a string option value has an association in the variable's profile, so
      * it never shows the raw key. Values can arrive via event before any program listing
      * them was loaded (forum t/124612 #554). Program keys (e.g. a favorite's BaseProgram)
-     * reuse the name from the Programs profile, anything else gets the last key snippet.
+     * reuse the name from the Programs profile. Otherwise the displayvalue the API sends
+     * along is used ("1000 U/min"), the last key snippet ("RPM1000") only without one.
+     * Favorites have no programs/available entry, so their option values reach the
+     * profile only this way - a snippet name from earlier is replaced by the displayvalue.
      */
-    private function ensureOptionAssociation($ident, $value)
+    private function ensureOptionAssociation($ident, $value, $displayValue = '')
     {
         if (!is_string($value) || $value == '') {
             return;
@@ -1332,12 +1363,19 @@ class HomeConnectDevice extends IPSModule
         if ($profile['ProfileType'] != VARIABLETYPE_STRING) {
             return;
         }
+        $snippetName = $this->getLastSnippet($value);
+        $displayValue = is_string($displayValue) ? $displayValue : '';
         foreach ($profile['Associations'] as $association) {
-            if ($association['Value'] === $value) {
-                return;
+            if ($association['Value'] !== $value) {
+                continue;
             }
+            if ($association['Name'] === $snippetName && $displayValue !== '' && $displayValue !== $snippetName) {
+                $this->SendDebug(__FUNCTION__, sprintf('Renamed %s => %s in %s', $value, $displayValue, $profileName), 0);
+                IPS_SetVariableProfileAssociation($profileName, $value, $displayValue, $association['Icon'], $association['Color']);
+            }
+            return;
         }
-        $displayName = $this->getLastSnippet($value);
+        $displayName = $displayValue !== '' ? $displayValue : $snippetName;
         $programsProfile = 'HomeConnect.' . $this->ReadPropertyString('DeviceType') . '.Programs';
         if (IPS_VariableProfileExists($programsProfile)) {
             foreach (IPS_GetVariableProfile($programsProfile)['Associations'] as $association) {
@@ -1658,6 +1696,13 @@ class HomeConnectDevice extends IPSModule
                 $newAssociations = [];
                 $allowedValues = isset($constraints['allowedvalues']) && is_array($constraints['allowedvalues']) ? $constraints['allowedvalues'] : [];
                 $displayValues = isset($constraints['displayvalues']) && is_array($constraints['displayvalues']) ? $constraints['displayvalues'] : [];
+                if ($allowedValues === []) {
+                    // No value list - e.g. a favorite, whose options come from programs/selected
+                    // or programs/active without constraints. Comparing against an empty list
+                    // used to clear the whole profile on every selection; keep it instead,
+                    // ensureOptionAssociation() adds the current value.
+                    break;
+                }
                 for ($i = 0, $size = count($allowedValues); $i < $size; $i++) {
                     $displayName = isset($displayValues[$i]) ? $displayValues[$i] : $this->getLastSnippet($allowedValues[$i]);
                     $newAssociations[$allowedValues[$i]] = $displayName;

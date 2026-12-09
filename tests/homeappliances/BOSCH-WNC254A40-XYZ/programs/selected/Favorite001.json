@@ -1,0 +1,45 @@
+{
+    "data": {
+        "constraints": {
+            "access": "readWrite"
+        },
+        "key": "BSH.Common.Program.Favorite.001",
+        "name": "Favorit",
+        "options": [
+            {
+                "key": "BSH.Common.Option.BaseProgram",
+                "value": "LaundryCare.Washer.Program.Cotton",
+                "displayvalue": "Baumwolle"
+            },
+            {
+                "key": "BSH.Common.Option.FinishInRelative",
+                "value": 13380,
+                "unit": "seconds",
+                "name": "Endzeit"
+            },
+            {
+                "key": "LaundryCare.Washer.Option.LessIroning",
+                "value": true,
+                "name": "Bügelleicht"
+            },
+            {
+                "key": "LaundryCare.Washer.Option.RinsePlus",
+                "value": "LaundryCare.Washer.EnumType.RinsePlus.Plus3",
+                "name": "Extra Spülen",
+                "displayvalue": "+3 Spülgänge"
+            },
+            {
+                "key": "LaundryCare.Washer.Option.SpinSpeed",
+                "value": "LaundryCare.Washer.EnumType.SpinSpeed.RPM1000",
+                "name": "Drehzahl",
+                "displayvalue": "1000 U/min"
+            },
+            {
+                "key": "LaundryCare.Washer.Option.Temperature",
+                "value": "LaundryCare.Washer.EnumType.Temperature.GC30",
+                "name": "Temperatur",
+                "displayvalue": "30°C"
+            }
+        ]
+    }
+}
