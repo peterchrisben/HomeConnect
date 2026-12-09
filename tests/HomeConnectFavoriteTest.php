@@ -97,6 +97,42 @@ class HomeConnectFavoriteTest extends TestCase
         $this->assertNotFalse(@IPS_GetObjectIDByIdent('OptionBaseProgram', $washer));
     }
 
+    public function testForecastsHaveNoAction()
+    {
+        $washer = $this->createWasher();
+        $this->cloud($washer)->selectedProgram = 'Favorite001';
+        $intf = IPS\InstanceManager::getInstanceInterface($washer);
+        $intf->RequestAction('RefreshSelectedProgram', '');
+
+        $this->assertSame(0, IPS_GetVariable(IPS_GetObjectIDByIdent('OptionEnergyForecast', $washer))['VariableAction']);
+        $this->assertSame(0, IPS_GetVariable(IPS_GetObjectIDByIdent('OptionWaterForecast', $washer))['VariableAction']);
+        $this->assertSame(0, IPS_GetVariable(IPS_GetObjectIDByIdent('OptionBaseProgram', $washer))['VariableAction']);
+        $this->assertSame($washer, IPS_GetVariable(IPS_GetObjectIDByIdent('OptionSpinSpeed', $washer))['VariableAction']);
+
+        //A script writing it anyway gets a message, nothing is sent.
+        $cloud = $this->cloud($washer);
+        $cloud->putRequests = [];
+        ob_start();
+        $intf->RequestAction('OptionEnergyForecast', 50);
+        $this->assertSame('This value is reported by the appliance and cannot be changed', ob_get_clean());
+        $this->assertSame([], $cloud->putRequests);
+    }
+
+    /** Variables of earlier builds had an action - it is removed. */
+    public function testActionOfEarlierBuildIsRemoved()
+    {
+        $washer = $this->createWasher();
+        $this->cloud($washer)->selectedProgram = 'Favorite001';
+        $intf = IPS\InstanceManager::getInstanceInterface($washer);
+        $intf->RequestAction('RefreshSelectedProgram', '');
+        $variableID = IPS_GetObjectIDByIdent('OptionWaterForecast', $washer);
+        IPS\VariableManager::setVariableAction($variableID, $washer);
+
+        $intf->RequestAction('RefreshSelectedProgram', '');
+
+        $this->assertSame(0, IPS_GetVariable($variableID)['VariableAction']);
+    }
+
     public function testNormalProgramStillUsesAvailableLookup()
     {
         $washer = $this->createWasher();

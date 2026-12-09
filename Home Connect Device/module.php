@@ -13,6 +13,20 @@ class HomeConnectDevice extends IPSModule
         'BSH.Common.Root.ActiveProgram'
     ];
 
+    // Options the appliance only reports - forecasts and information about the selected
+    // program. programs/available marks some of them with access "read", favorites
+    // (programs/selected, programs/active) send no constraints at all, so they are
+    // listed here as well. Their variables get no action.
+    public const READ_ONLY_OPTIONS = [
+        'BSH.Common.Option.BaseProgram',
+        'BSH.Common.Option.EnergyForecast',
+        'BSH.Common.Option.EstimatedTotalProgramTime',
+        'BSH.Common.Option.ProgramName',
+        'BSH.Common.Option.RemainingProgramTimeIsEstimated',
+        'BSH.Common.Option.WaterForecast',
+        'LaundryCare.Common.Option.LoadRecommendation'
+    ];
+
     //Options which are not real options but a kind of 'status updates'
     public const UPDATE_OPTIONS = [
         'BSH.Common.Option.ProgramProgress',
@@ -599,6 +613,10 @@ class HomeConnectDevice extends IPSModule
                         break;
                     }
                     $optionKey = $optionKeys[$Ident];
+                    if (in_array($optionKey, self::READ_ONLY_OPTIONS, true)) {
+                        echo $this->Translate('This value is reported by the appliance and cannot be changed');
+                        return;
+                    }
                     if ($optionKey == self::OPTION_DURATION && @IPS_GetObjectIDByIdent('UseDuration', $this->InstanceID) && !$this->GetValue('UseDuration')) {
                         $applyValue = true;
                         break;
@@ -1732,8 +1750,14 @@ class HomeConnectDevice extends IPSModule
 
         //Create variable with created profile
         $variableID = @IPS_GetObjectIDByIdent($ident, $this->InstanceID);
+        $readOnlyOption = $attribute == 'Option' && $this->isReadOnlyOption($data);
         if ($variableID) {
             $this->checkVariableType($ident, $variableID, $variableType);
+            // Earlier builds gave every option an action, so the forecasts could be
+            // "changed" in the visualization and the API rejected it.
+            if ($readOnlyOption && IPS_GetVariable($variableID)['VariableAction'] > 0) {
+                $this->DisableAction($ident);
+            }
         } else {
             $displayName = isset($data['name']) ? $data['name'] : $ident;
             $this->MaintainVariable($ident, $displayName, $variableType, $profileName, $position, true);
@@ -1741,10 +1765,18 @@ class HomeConnectDevice extends IPSModule
                 if (isset($data['constraints']['access']) && strpos(strtolower($data['constraints']['access']), 'write') != false) {
                     $this->EnableAction($ident);
                 }
-            } else {
+            } elseif (!$readOnlyOption) {
                 $this->EnableAction($ident);
             }
         }
+    }
+
+    private function isReadOnlyOption($data)
+    {
+        if (in_array($data['key'], self::READ_ONLY_OPTIONS, true)) {
+            return true;
+        }
+        return isset($data['constraints']['access']) && strtolower($data['constraints']['access']) === 'read';
     }
 
     private function mapConstraintTypeToVariableType($type)

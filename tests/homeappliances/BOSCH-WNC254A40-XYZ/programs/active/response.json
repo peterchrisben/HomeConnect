@@ -8,6 +8,18 @@
                 "displayvalue": "Baumwolle"
             },
             {
+                "key": "BSH.Common.Option.EnergyForecast",
+                "value": 9,
+                "unit": "%",
+                "name": "Energie"
+            },
+            {
+                "key": "BSH.Common.Option.WaterForecast",
+                "value": 14,
+                "unit": "%",
+                "name": "Wasser"
+            },
+            {
                 "key": "LaundryCare.Washer.Option.LessIroning",
                 "value": true,
                 "name": "Bügelleicht"

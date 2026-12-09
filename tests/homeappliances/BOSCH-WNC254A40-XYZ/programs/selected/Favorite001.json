@@ -12,6 +12,18 @@
                 "displayvalue": "Baumwolle"
             },
             {
+                "key": "BSH.Common.Option.EnergyForecast",
+                "value": 9,
+                "unit": "%",
+                "name": "Energie"
+            },
+            {
+                "key": "BSH.Common.Option.WaterForecast",
+                "value": 14,
+                "unit": "%",
+                "name": "Wasser"
+            },
+            {
                 "key": "BSH.Common.Option.FinishInRelative",
                 "value": 13380,
                 "unit": "seconds",

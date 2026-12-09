@@ -121,7 +121,8 @@
             "archived - is kept": "archiviert – bleibt erhalten",
             "Recreate variables": "Variablen neu anlegen",
             "The listed variables (except archived ones) are deleted and created again with new IDs. Continue?": "Die aufgeführten Variablen (außer archivierten) werden gelöscht und mit neuen IDs neu angelegt. Fortfahren?",
-            "%d variables recreated, %d archived variables kept.": "%d Variablen neu angelegt, %d archivierte Variablen behalten."
+            "%d variables recreated, %d archived variables kept.": "%d Variablen neu angelegt, %d archivierte Variablen behalten.",
+            "This value is reported by the appliance and cannot be changed": "Diesen Wert meldet das Gerät, er lässt sich nicht ändern"
         }
     }
 }
