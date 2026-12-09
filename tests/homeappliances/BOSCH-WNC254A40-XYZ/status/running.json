@@ -1,0 +1,33 @@
+{
+    "data": {
+        "status": [
+            {
+                "key": "BSH.Common.Status.DoorState",
+                "value": "BSH.Common.EnumType.DoorState.Locked",
+                "name": "Tür",
+                "displayvalue": "Verriegelt"
+            },
+            {
+                "key": "BSH.Common.Status.LocalControlActive",
+                "value": false,
+                "name": "Lokale Bedienung aktiv"
+            },
+            {
+                "key": "BSH.Common.Status.OperationState",
+                "value": "BSH.Common.EnumType.OperationState.Run",
+                "name": "Betriebszustand",
+                "displayvalue": "Läuft"
+            },
+            {
+                "key": "BSH.Common.Status.RemoteControlActive",
+                "value": true,
+                "name": "Fernbedienung"
+            },
+            {
+                "key": "BSH.Common.Status.RemoteControlStartAllowed",
+                "value": true,
+                "name": "Fernstart"
+            }
+        ]
+    }
+}

@@ -1,0 +1,17 @@
+{
+    "data": {
+        "key": "LaundryCare.Dryer.Program.Cotton",
+        "options": [
+            {
+                "key": "LaundryCare.Dryer.Option.DryingTarget",
+                "value": "LaundryCare.Dryer.EnumType.DryingTarget.CupboardDry",
+                "displayvalue": "Schranktrocken"
+            },
+            {
+                "key": "BSH.Common.Option.RemainingProgramTime",
+                "value": 5400,
+                "unit": "seconds"
+            }
+        ]
+    }
+}

@@ -675,6 +675,11 @@ class HomeConnectDevice extends IPSModule
                 $this->ensureControlVariable(2);
                 if (@IPS_GetObjectIDByIdent('OperationState', $this->InstanceID) && ($this->GetValue('OperationState') == 'BSH.Common.EnumType.OperationState.Ready')) {
                     $this->updateOptionValues($this->getSelectedProgram());
+                } else {
+                    // While a program runs, programs/selected gives no option list. Read the
+                    // running program instead, so "Initialize Device" also takes effect
+                    // during a run (e.g. after a module update).
+                    $this->refreshActiveProgramOptions();
                 }
             }
             $this->createEventProfile();
@@ -1046,6 +1051,7 @@ class HomeConnectDevice extends IPSModule
      * @param bool $hideMissing Optionen, die das Programm nicht nennt, verstecken (Standard,
      *                          Selected-Program-Pfad) oder nur fehlende einblenden
      *                          (Active-Program-Pfad).
+     * @return bool false, wenn keine Programmdaten zu bekommen waren
      */
     private function updateOptionVariables($program, $clearSelectionOnFailure = true, $hideMissing = true)
     {
@@ -1058,7 +1064,7 @@ class HomeConnectDevice extends IPSModule
                 $this->setOptionsDisabled(true);
                 $this->syncUseDurationVariable(false, 0);
             }
-            return;
+            return false;
         }
         $this->setOptionsDisabled(false);
         $options = isset($rawOptions['options']) && is_array($rawOptions['options']) ? $rawOptions['options'] : [];
@@ -1101,6 +1107,7 @@ class HomeConnectDevice extends IPSModule
         }
         $position++;
         $this->ensureControlVariable($position);
+        return true;
     }
 
     private function syncUseDurationVariable($visible, $position)
@@ -1337,14 +1344,17 @@ class HomeConnectDevice extends IPSModule
         // depending on its operation state. While running, a dishwasher lists neither
         // StartInRelative nor HygienePlus, and hiding them dropped the start time of
         // the next start (nuc, 02.11.2026).
-        $program = $key;
-        if ($this->isFavoriteProgram($key)) {
-            $program = $this->getActiveProgramData();
-            if (!$program) {
+        // A running program is often not listed under programs/available - a washer
+        // answers "Program currently not available", a favorite is never listed. Then the
+        // running program itself (programs/active) supplies options, values and
+        // displayvalues.
+        if ($this->isFavoriteProgram($key) || !$this->updateOptionVariables($key, false, false)) {
+            $activeProgram = $this->getActiveProgramData();
+            if (!$activeProgram || $this->updateOptionVariables($activeProgram, false, false) === false) {
                 return;
             }
+            $this->applyActiveOptionValues($activeProgram);
         }
-        $this->updateOptionVariables($program, false, false);
         $pending = json_decode($this->GetBuffer('PendingOptionValues'), true);
         $this->SetBuffer('PendingOptionValues', '');
         if (!is_array($pending)) {
@@ -1355,6 +1365,22 @@ class HomeConnectDevice extends IPSModule
                 $this->ensureOptionAssociation($ident, $value);
                 $this->SetValue($ident, $value);
             }
+        }
+    }
+
+    private function applyActiveOptionValues(array $program)
+    {
+        $options = isset($program['options']) && is_array($program['options']) ? $program['options'] : [];
+        foreach ($options as $option) {
+            if (!isset($option['key']) || !array_key_exists('value', $option) || in_array($option['key'], self::UPDATE_OPTIONS)) {
+                continue;
+            }
+            $ident = 'Option' . $this->getLastSnippet($option['key']);
+            if (!@IPS_GetObjectIDByIdent($ident, $this->InstanceID)) {
+                continue;
+            }
+            $this->ensureOptionAssociation($ident, $option['value'], $option['displayvalue'] ?? '');
+            $this->SetValue($ident, $option['value']);
         }
     }
 
