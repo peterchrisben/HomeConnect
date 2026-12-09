@@ -108,6 +108,15 @@ class HomeConnectDevice extends IPSModule
     private const START_IN_RELATIVE = 'BSH.Common.Option.StartInRelative';
     private const START_IN_RELATIVE_DEVICES = ['Microwave', 'Dishwasher', 'Oven'];
 
+    private const ARCHIVE_CONTROL = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
+
+    private const VARIABLE_TYPE_NAMES = [
+        VARIABLETYPE_BOOLEAN => 'Boolean',
+        VARIABLETYPE_INTEGER => 'Integer',
+        VARIABLETYPE_FLOAT   => 'Float',
+        VARIABLETYPE_STRING  => 'String'
+    ];
+
     // Minimum seconds between two full server refreshes (init or value refresh) of a
     // single device. Guards against the request storm caused by bursts of CONNECTED
     // events / parent status flaps, which quickly exhaust the "50 requests per minute"
@@ -157,6 +166,9 @@ class HomeConnectDevice extends IPSModule
         $this->RegisterAttributeBoolean('Initialized', false);
         // Unknown event keys already written to the log (once per key, not on every repeat).
         $this->RegisterAttributeString('LoggedUnknownEvents', '[]');
+        // Option/setting variables whose type differs from what the API reports now:
+        // ident => expected variable type (see checkVariableType).
+        $this->RegisterAttributeString('TypeMismatches', '{}');
 
         // Retries an initialization the refresh throttle had to skip.
         $this->RegisterTimer('RetryRefresh', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], "RetryRefreshDeviceState", "");');
@@ -381,6 +393,7 @@ class HomeConnectDevice extends IPSModule
     public function GetConfigurationForm()
     {
         $form = json_decode(file_get_contents(__DIR__ . '/form.json'), true);
+        $form['actions'] = array_merge($this->getTypeMismatchFormElements(), $form['actions']);
         return json_encode($form);
     }
 
@@ -402,6 +415,50 @@ class HomeConnectDevice extends IPSModule
         {
             $this->initializeDeviceState();
         });
+    }
+
+    /**
+     * Button in the configuration form, only shown if variables with an outdated type
+     * exist. Deletes them so they are created again with the type the API reports.
+     * Archived variables are kept: deleting them would drop their logged data.
+     */
+    public function RecreateMismatchedVariables()
+    {
+        $mismatches = $this->readTypeMismatches();
+        $recreated = 0;
+        $kept = 0;
+        foreach (array_keys($mismatches) as $ident) {
+            $variableID = @IPS_GetObjectIDByIdent($ident, $this->InstanceID);
+            if (!$variableID || !IPS_VariableExists($variableID)) {
+                unset($mismatches[$ident]);
+                continue;
+            }
+            if ($this->isArchived($variableID)) {
+                $kept++;
+                continue;
+            }
+            $this->SendDebug(__FUNCTION__, sprintf('Deleting %s (#%d) to recreate it with the current type', $ident, $variableID), 0);
+            IPS_DeleteVariable($variableID);
+            unset($mismatches[$ident]);
+            $recreated++;
+        }
+        $this->writeTypeMismatches($mismatches);
+
+        if ($recreated > 0) {
+            // Same as the "Initialize Device" button: creates the settings and the options
+            // of the selected program again. Options of other programs follow as soon as
+            // such a program is selected.
+            $this->runReportingErrors(function ()
+            {
+                $this->initializeDeviceState();
+            });
+        }
+        $rows = $this->getTypeMismatchRows();
+        $this->UpdateFormField('TypeMismatches', 'values', json_encode($rows));
+        $this->UpdateFormField('TypeMismatches', 'visible', count($rows) > 0);
+        $this->UpdateFormField('RecreateMismatchedVariables', 'visible', count($rows) > 0);
+        $this->UpdateFormField('TypeMismatchResult', 'caption', sprintf($this->Translate('%d variables recreated, %d archived variables kept.'), $recreated, $kept));
+        $this->UpdateFormField('TypeMismatchResult', 'visible', true);
     }
 
     public function RequestDataFromParent(string $endpoint, string $payload = '')
@@ -1629,7 +1686,10 @@ class HomeConnectDevice extends IPSModule
         }
 
         //Create variable with created profile
-        if (!@IPS_GetObjectIDByIdent($ident, $this->InstanceID)) {
+        $variableID = @IPS_GetObjectIDByIdent($ident, $this->InstanceID);
+        if ($variableID) {
+            $this->checkVariableType($ident, $variableID, $variableType);
+        } else {
             $displayName = isset($data['name']) ? $data['name'] : $ident;
             $this->MaintainVariable($ident, $displayName, $variableType, $profileName, $position, true);
             if (strpos(strtolower($data['key']), 'setting') != false) {
@@ -1945,6 +2005,110 @@ class HomeConnectDevice extends IPSModule
         }
 
         return $sortedAssociations;
+    }
+
+    /**
+     * Existing variables are never re-typed here (MaintainVariable would silently delete
+     * and recreate them with a new ID). Variables created by older builds therefore keep
+     * their old type - e.g. boolean options as String showing "False" - and the module
+     * remembers them so the configuration form can offer to recreate them.
+     */
+    private function checkVariableType(string $ident, int $variableID, int $expectedType): void
+    {
+        $actualType = IPS_GetVariable($variableID)['VariableType'];
+        $mismatches = $this->readTypeMismatches();
+        if ($actualType === $expectedType) {
+            if (isset($mismatches[$ident])) {
+                unset($mismatches[$ident]);
+                $this->writeTypeMismatches($mismatches);
+            }
+            return;
+        }
+        if (($mismatches[$ident] ?? null) === $expectedType) {
+            return;
+        }
+        $this->SendDebug(__FUNCTION__, sprintf('%s is %s, the API reports %s', $ident, self::VARIABLE_TYPE_NAMES[$actualType], self::VARIABLE_TYPE_NAMES[$expectedType]), 0);
+        $mismatches[$ident] = $expectedType;
+        $this->writeTypeMismatches($mismatches);
+    }
+
+    private function readTypeMismatches(): array
+    {
+        $mismatches = json_decode($this->ReadAttributeString('TypeMismatches'), true);
+        return is_array($mismatches) ? $mismatches : [];
+    }
+
+    private function writeTypeMismatches(array $mismatches): void
+    {
+        $this->WriteAttributeString('TypeMismatches', json_encode((object) $mismatches));
+    }
+
+    private function isArchived(int $variableID): bool
+    {
+        $archiveIDs = IPS_GetInstanceListByModuleID(self::ARCHIVE_CONTROL);
+        return count($archiveIDs) > 0 && AC_GetLoggingStatus($archiveIDs[0], $variableID);
+    }
+
+    private function getTypeMismatchRows(): array
+    {
+        $rows = [];
+        foreach ($this->readTypeMismatches() as $ident => $expectedType) {
+            $variableID = @IPS_GetObjectIDByIdent($ident, $this->InstanceID);
+            if (!$variableID || !IPS_VariableExists($variableID)) {
+                continue;
+            }
+            $actualType = IPS_GetVariable($variableID)['VariableType'];
+            if ($actualType === $expectedType) {
+                continue;
+            }
+            $rows[] = [
+                'Name'     => IPS_GetName($variableID),
+                'ID'       => $variableID,
+                'Current'  => self::VARIABLE_TYPE_NAMES[$actualType],
+                'Expected' => self::VARIABLE_TYPE_NAMES[$expectedType],
+                'Archive'  => $this->isArchived($variableID) ? $this->Translate('archived - is kept') : ''
+            ];
+        }
+        return $rows;
+    }
+
+    private function getTypeMismatchFormElements(): array
+    {
+        $rows = $this->getTypeMismatchRows();
+        if (count($rows) === 0) {
+            return [];
+        }
+
+        return [[
+            'type'     => 'ExpansionPanel',
+            'caption'  => sprintf($this->Translate('Variables with outdated type (%d)'), count($rows)),
+            'expanded' => true,
+            'items'    => [
+                ['type' => 'Label', 'caption' => $this->Translate('These variables were created by an older version with another type and therefore show raw values (e.g. "False" instead of "No").')],
+                ['type' => 'Label', 'caption' => $this->Translate('Recreating deletes them and creates them again with new IDs. Links, scripts and events using them have to be adjusted afterwards. Archived variables are kept - disable their archiving first.')],
+                [
+                    'type'     => 'List',
+                    'name'     => 'TypeMismatches',
+                    'rowCount' => min(count($rows), 10),
+                    'columns'  => [
+                        ['caption' => 'Name', 'name' => 'Name', 'width' => 'auto'],
+                        ['caption' => 'ID', 'name' => 'ID', 'width' => '80px'],
+                        ['caption' => 'Current type', 'name' => 'Current', 'width' => '120px'],
+                        ['caption' => 'Expected type', 'name' => 'Expected', 'width' => '120px'],
+                        ['caption' => 'Archive', 'name' => 'Archive', 'width' => '180px']
+                    ],
+                    'values' => $rows
+                ],
+                [
+                    'type'    => 'Button',
+                    'name'    => 'RecreateMismatchedVariables',
+                    'caption' => 'Recreate variables',
+                    'confirm' => 'The listed variables (except archived ones) are deleted and created again with new IDs. Continue?',
+                    'onClick' => 'HC_RecreateMismatchedVariables($id);'
+                ],
+                ['type' => 'Label', 'name' => 'TypeMismatchResult', 'caption' => '', 'visible' => false]
+            ]
+        ]];
     }
 
     private function getAvailableCommands()

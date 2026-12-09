@@ -111,7 +111,17 @@
             "Remove water filter": "Wasserfilter entfernen",
             "Replace water filter": "Wasserfilter wechseln",
             "Rinse milk system": "Milchsystem spülen",
-            "Favorite %d": "Favorit %d"
+            "Favorite %d": "Favorit %d",
+            "Variables with outdated type (%d)": "Variablen mit veraltetem Typ (%d)",
+            "These variables were created by an older version with another type and therefore show raw values (e.g. \"False\" instead of \"No\").": "Diese Variablen wurden von einer älteren Version mit einem anderen Typ angelegt und zeigen deshalb Rohwerte (z. B. „False“ statt „Nein“).",
+            "Recreating deletes them and creates them again with new IDs. Links, scripts and events using them have to be adjusted afterwards. Archived variables are kept - disable their archiving first.": "Neu anlegen löscht sie und legt sie mit neuen IDs wieder an. Verknüpfungen, Skripte und Ereignisse, die sie verwenden, müssen danach angepasst werden. Archivierte Variablen bleiben erhalten – dafür vorher die Archivierung abschalten.",
+            "Current type": "Aktueller Typ",
+            "Expected type": "Erwarteter Typ",
+            "Archive": "Archiv",
+            "archived - is kept": "archiviert – bleibt erhalten",
+            "Recreate variables": "Variablen neu anlegen",
+            "The listed variables (except archived ones) are deleted and created again with new IDs. Continue?": "Die aufgeführten Variablen (außer archivierten) werden gelöscht und mit neuen IDs neu angelegt. Fortfahren?",
+            "%d variables recreated, %d archived variables kept.": "%d Variablen neu angelegt, %d archivierte Variablen behalten."
         }
     }
 }
