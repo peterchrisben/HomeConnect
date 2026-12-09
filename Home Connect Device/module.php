@@ -24,7 +24,8 @@ class HomeConnectDevice extends IPSModule
         'BSH.Common.Option.ProgramName',
         'BSH.Common.Option.RemainingProgramTimeIsEstimated',
         'BSH.Common.Option.WaterForecast',
-        'LaundryCare.Common.Option.LoadRecommendation'
+        'LaundryCare.Common.Option.LoadRecommendation',
+        'LaundryCare.Common.Option.ProcessPhase'
     ];
 
     //Options which are not real options but a kind of 'status updates'
@@ -245,6 +246,8 @@ class HomeConnectDevice extends IPSModule
     {
         //Never delete this line!
         parent::ApplyChanges();
+
+        $this->removeMisplacedStatusOptions();
 
         if (IPS_GetKernelRunlevel() === KR_READY) {
             $this->refreshDeviceState($this->needsInitialization(), 'ApplyChanges');
@@ -1072,7 +1075,8 @@ class HomeConnectDevice extends IPSModule
         $availableOptions = [];
         $deviceType = $this->ReadPropertyString('DeviceType');
         foreach ($options as $option) {
-            if (in_array($option['key'], self::EXCLUDE)) {
+            // Progress and remaining time have status variables of their own (see UPDATE_OPTIONS).
+            if (in_array($option['key'], self::EXCLUDE) || in_array($option['key'], self::UPDATE_OPTIONS)) {
                 continue;
             }
             $key = $option['key'];
@@ -1350,7 +1354,21 @@ class HomeConnectDevice extends IPSModule
         // displayvalues.
         if ($this->isFavoriteProgram($key) || !$this->updateOptionVariables($key, false, false)) {
             $activeProgram = $this->getActiveProgramData();
-            if (!$activeProgram || $this->updateOptionVariables($activeProgram, false, false) === false) {
+            if (!$activeProgram) {
+                return;
+            }
+            // programs/active also lists progress and remaining time. They have their own
+            // status variables (UPDATE_OPTIONS), not option variables.
+            $options = isset($activeProgram['options']) && is_array($activeProgram['options']) ? $activeProgram['options'] : [];
+            $activeProgram['options'] = [];
+            foreach ($options as $option) {
+                if (isset($option['key'], $option['value']) && in_array($option['key'], self::UPDATE_OPTIONS)) {
+                    $this->createVariableByData($option);
+                } else {
+                    $activeProgram['options'][] = $option;
+                }
+            }
+            if ($this->updateOptionVariables($activeProgram, false, false) === false) {
                 return;
             }
             $this->applyActiveOptionValues($activeProgram);
@@ -1364,6 +1382,24 @@ class HomeConnectDevice extends IPSModule
             if (@IPS_GetObjectIDByIdent($ident, $this->InstanceID)) {
                 $this->ensureOptionAssociation($ident, $value);
                 $this->SetValue($ident, $value);
+            }
+        }
+    }
+
+    /**
+     * Build 40 passed the progress and remaining time of programs/active to the option
+     * handling, which created OptionRemainingProgramTime/OptionProgramProgress next to
+     * the real status variables (with an action and value 0). Remove them again - unless
+     * someone archived them in the meantime.
+     */
+    private function removeMisplacedStatusOptions()
+    {
+        foreach (self::UPDATE_OPTIONS as $key) {
+            $ident = 'Option' . $this->getLastSnippet($key);
+            $variableID = @IPS_GetObjectIDByIdent($ident, $this->InstanceID);
+            if ($variableID && IPS_VariableExists($variableID) && !$this->isArchived($variableID)) {
+                $this->SendDebug(__FUNCTION__, sprintf('Removing %s (#%d), it is a status variable', $ident, $variableID), 0);
+                $this->UnregisterVariable($ident);
             }
         }
     }

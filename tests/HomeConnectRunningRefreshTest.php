@@ -70,6 +70,29 @@ class HomeConnectRunningRefreshTest extends TestCase
         $this->assertSame('1000 U/min', $this->associationName(self::SPIN_PROFILE, self::RPM1000));
         $this->assertSame(self::RPM1000, GetValue(IPS_GetObjectIDByIdent('OptionSpinSpeed', $washer)));
         $this->assertSame(0, IPS_GetVariable($energyID)['VariableAction']);
+
+        //Progress and remaining time go to their status variables, not to option variables.
+        $this->assertFalse(@IPS_GetObjectIDByIdent('OptionRemainingProgramTime', $washer));
+        $this->assertSame(13380, GetValue(IPS_GetObjectIDByIdent('RemainingProgramTime', $washer)));
+    }
+
+    /** Build 40 created OptionRemainingProgramTime next to the status variable. */
+    public function testMisplacedStatusOptionOfBuild40IsRemoved()
+    {
+        $washer = $this->createDevice(self::WASHER_HAID, 'WasherDryer', 'Favorite001');
+        $misplaced = IPS_CreateVariable(VARIABLETYPE_INTEGER);
+        IPS_SetParent($misplaced, $washer);
+        IPS_SetIdent($misplaced, 'OptionRemainingProgramTime');
+        $archive = IPS_CreateInstance('{43192F0B-135B-4CE7-A0A7-1475603F3060}');
+        $archived = IPS_CreateVariable(VARIABLETYPE_INTEGER);
+        IPS_SetParent($archived, $washer);
+        IPS_SetIdent($archived, 'OptionProgramProgress');
+        AC_SetLoggingStatus($archive, $archived, true);
+
+        @IPS_ApplyChanges($washer);
+
+        $this->assertFalse(IPS_VariableExists($misplaced));
+        $this->assertTrue(IPS_VariableExists($archived));
     }
 
     public function testRunningProgramNotAvailableFallsBackToActiveProgram()
